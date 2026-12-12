@@ -1,11 +1,14 @@
 import path from "node:path";
 import type { MediaItem } from "./types";
+import { prisma } from "./prisma";
 import {
   type ConfiguredGitHubRepo,
   encodePathSegments,
   formatDisplayTitle,
+  formatRepoFolder,
   getMediaClassification,
   hasHiddenPathSegment,
+  normalizeGitHubToken,
   parseGitHubMediaSegments,
   parseMediaReposConfig,
   sliceWebStream,
@@ -53,10 +56,18 @@ export interface ResolvedGitHubMediaFile {
   branch?: string;
   relativePath?: string;
   assetId?: string;
+  token?: string;
   filename: string;
   mimeType: string;
   kind: "audio" | "image";
   sizeBytes: number;
+}
+
+export interface OpenedMediaStream {
+  stream: ReadableStream<Uint8Array>;
+  start?: number;
+  end?: number;
+  contentLength: number;
 }
 
 interface LibraryCacheEntry {
@@ -67,9 +78,15 @@ interface LibraryCacheEntry {
   mediaFolderName: string;
 }
 
+let cacheGeneration = 0;
 let libraryCache: LibraryCacheEntry | null = null;
 const treeSizeCache = new Map<string, number>();
 const releaseAssetCache = new Map<string, { sizeBytes: number; name: string }>();
+
+export function invalidateGitHubMediaCache(): void {
+  cacheGeneration += 1;
+  libraryCache = null;
+}
 
 function getCacheTtlMs(): number {
   const raw = process.env.MEDIA_CACHE_TTL_MS?.trim();
@@ -78,31 +95,60 @@ function getCacheTtlMs(): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_CACHE_TTL_MS;
 }
 
-export function getConfiguredGitHubRepos(): ConfiguredGitHubRepo[] {
-  return parseMediaReposConfig(process.env.MEDIA_REPOS);
+function getEnvGitHubToken(): string | undefined {
+  return normalizeGitHubToken(process.env.GITHUB_TOKEN);
 }
 
-export function isGitHubMediaConfigured(): boolean {
-  return getConfiguredGitHubRepos().length > 0;
+export async function getConfiguredGitHubRepos(): Promise<ConfiguredGitHubRepo[]> {
+  const envToken = getEnvGitHubToken();
+  const bySlug = new Map<string, ConfiguredGitHubRepo>();
+
+  for (const repoCfg of parseMediaReposConfig(process.env.MEDIA_REPOS)) {
+    bySlug.set(repoCfg.slug.toLowerCase(), {
+      ...repoCfg,
+      token: envToken,
+    });
+  }
+
+  try {
+    const dbSources = await prisma.mediaSource.findMany({
+      where: { enabled: true },
+      orderBy: { createdAt: "asc" },
+    });
+
+    for (const src of dbSources) {
+      const slug = `${src.owner}/${src.repo}`;
+      const token = normalizeGitHubToken(src.token) ?? envToken;
+      bySlug.set(slug.toLowerCase(), {
+        owner: src.owner,
+        repo: src.repo,
+        branch: src.branch.trim() || undefined,
+        folderLabel: src.folderLabel.trim() || undefined,
+        token,
+        slug,
+      });
+    }
+  } catch {
+    // Database may not be initialized yet in build/test contexts.
+  }
+
+  return Array.from(bySlug.values());
 }
 
-function getGitHubToken(): string | undefined {
-  const raw = process.env.GITHUB_TOKEN?.trim();
-  if (!raw) return undefined;
-  const unwrapped = raw
-    .replace(/^["']+|["']+$/g, "")
-    .replace(/^(Bearer|token)\s+/i, "")
-    .trim();
-  return unwrapped || undefined;
+export async function isGitHubMediaConfigured(): Promise<boolean> {
+  const repos = await getConfiguredGitHubRepos();
+  return repos.length > 0;
 }
 
-function buildGitHubApiHeaders(accept = "application/vnd.github+json"): HeadersInit {
+function buildGitHubApiHeaders(
+  token?: string,
+  accept = "application/vnd.github+json"
+): HeadersInit {
   const headers: Record<string, string> = {
     Accept: accept,
     "X-GitHub-Api-Version": "2022-11-28",
     "User-Agent": "song-lp-dashboard",
   };
-  const token = getGitHubToken();
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -123,13 +169,13 @@ async function resolveDefaultBranch(repoCfg: ConfiguredGitHubRepo): Promise<stri
 
   const res = await fetch(
     `${GITHUB_API_BASE}/repos/${encodeURIComponent(repoCfg.owner)}/${encodeURIComponent(repoCfg.repo)}`,
-    { headers: buildGitHubApiHeaders(), cache: "no-store" }
+    { headers: buildGitHubApiHeaders(repoCfg.token), cache: "no-store" }
   );
 
   if (!res.ok) {
     const tokenHint =
-      res.status === 404 && !getGitHubToken()
-        ? " (private repos require GITHUB_TOKEN)"
+      res.status === 404 && !repoCfg.token
+        ? " (private repos require an access token)"
         : "";
     throw new Error(
       `GitHub repo lookup failed for ${repoCfg.slug} (${res.status})${tokenHint}.`
@@ -148,7 +194,7 @@ async function fetchRepoReleases(
 
   const res = await fetch(
     `${GITHUB_API_BASE}/repos/${encodeURIComponent(repoCfg.owner)}/${encodeURIComponent(repoCfg.repo)}/releases?per_page=20`,
-    { headers: buildGitHubApiHeaders(), cache: "no-store" }
+    { headers: buildGitHubApiHeaders(repoCfg.token), cache: "no-store" }
   );
 
   if (!res.ok) {
@@ -184,12 +230,16 @@ async function fetchRepoReleases(
         release.created_at ||
         new Date(0).toISOString();
 
+      const folder = repoCfg.folderLabel
+        ? `${repoCfg.folderLabel}/Releases/${tag}`
+        : `Releases/${tag}`;
+
       const item: MediaItem = {
         id: Buffer.from(relativePath, "utf8").toString("base64url"),
         name: asset.name,
         displayName: formatDisplayTitle(asset.name, classified.kind),
         relativePath,
-        folder: `Releases/${tag}`,
+        folder,
         extension: ext.replace(".", "").toUpperCase(),
         kind: classified.kind,
         mimeType: classified.mimeType,
@@ -212,14 +262,14 @@ async function fetchRepoReleases(
 
 async function scanSingleGitHubRepo(
   repoCfg: ConfiguredGitHubRepo
-): Promise<{ songs: MediaItem[]; photos: MediaItem[] }> {
+): Promise<{ branch: string; songs: MediaItem[]; photos: MediaItem[] }> {
   const songs: MediaItem[] = [];
   const photos: MediaItem[] = [];
 
   const branch = await resolveDefaultBranch(repoCfg);
   const treeRes = await fetch(
     `${GITHUB_API_BASE}/repos/${encodeURIComponent(repoCfg.owner)}/${encodeURIComponent(repoCfg.repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
-    { headers: buildGitHubApiHeaders(), cache: "no-store" }
+    { headers: buildGitHubApiHeaders(repoCfg.token), cache: "no-store" }
   );
 
   // 409 means empty repository (no commits yet); still check releases.
@@ -259,7 +309,7 @@ async function scanSingleGitHubRepo(
         name: filename,
         displayName: formatDisplayTitle(filename, classified.kind),
         relativePath: uniqueRelativePath,
-        folder: dirPosix === "." ? "Root" : dirPosix,
+        folder: formatRepoFolder(repoCfg.folderLabel, dirPosix),
         extension: ext.replace(".", "").toUpperCase(),
         kind: classified.kind,
         mimeType: classified.mimeType,
@@ -276,8 +326,15 @@ async function scanSingleGitHubRepo(
       }
     }
   } else if (treeRes.status !== 409) {
+    let reason = "";
+    try {
+      const errJson = (await treeRes.json()) as { message?: string };
+      if (errJson?.message) reason = `: ${errJson.message}`;
+    } catch {
+      // Ignore parse error
+    }
     throw new Error(
-      `GitHub tree fetch failed for ${repoCfg.slug}@${branch} (${treeRes.status}).`
+      `GitHub tree fetch failed for ${repoCfg.slug}@${branch} (${treeRes.status})${reason}.`
     );
   }
 
@@ -285,7 +342,28 @@ async function scanSingleGitHubRepo(
   songs.push(...releaseMedia.songs);
   photos.push(...releaseMedia.photos);
 
-  return { songs, photos };
+  return { branch, songs, photos };
+}
+
+export async function testGitHubMediaSource(
+  repoCfg: ConfiguredGitHubRepo
+): Promise<{
+  branch: string;
+  audioCount: number;
+  photoCount: number;
+  totalFiles: number;
+}> {
+  const effectiveCfg: ConfiguredGitHubRepo = {
+    ...repoCfg,
+    token: normalizeGitHubToken(repoCfg.token) ?? getEnvGitHubToken(),
+  };
+  const result = await scanSingleGitHubRepo(effectiveCfg);
+  return {
+    branch: result.branch,
+    audioCount: result.songs.length,
+    photoCount: result.photos.length,
+    totalFiles: result.songs.length + result.photos.length,
+  };
 }
 
 export async function scanGitHubMediaLibrary(): Promise<{
@@ -293,8 +371,10 @@ export async function scanGitHubMediaLibrary(): Promise<{
   photos: MediaItem[];
   mediaFolderName: string;
 }> {
-  const repos = getConfiguredGitHubRepos();
-  const configKey = `${process.env.MEDIA_REPOS ?? ""}|${Boolean(getGitHubToken())}`;
+  const repos = await getConfiguredGitHubRepos();
+  const configKey = `${cacheGeneration}|${repos
+    .map((r) => `${r.slug}@${r.branch ?? ""}:${r.folderLabel ?? ""}:${Boolean(r.token)}`)
+    .join(",")}`;
   const ttlMs = getCacheTtlMs();
 
   if (
@@ -329,7 +409,7 @@ export async function scanGitHubMediaLibrary(): Promise<{
     }
   }
 
-  if (errors.length === repos.length) {
+  if (repos.length > 0 && errors.length === repos.length) {
     throw new Error(`Unable to load GitHub media repos: ${errors.join("; ")}`);
   }
 
@@ -337,7 +417,9 @@ export async function scanGitHubMediaLibrary(): Promise<{
   photos.sort((a, b) => a.name.localeCompare(b.name));
 
   const mediaFolderName =
-    repos.length === 1 ? repos[0].slug : `${repos.length} GitHub repos`;
+    repos.length === 1
+      ? repos[0].folderLabel || repos[0].slug
+      : `${repos.length} GitHub repos`;
 
   libraryCache = {
     configKey,
@@ -353,12 +435,18 @@ export async function scanGitHubMediaLibrary(): Promise<{
 export async function resolveGitHubMediaFile(
   decodedSegments: string[]
 ): Promise<ResolvedGitHubMediaFile | null> {
-  const repos = getConfiguredGitHubRepos();
+  const repos = await getConfiguredGitHubRepos();
   if (repos.length === 0) return null;
 
   const parsed = parseGitHubMediaSegments(decodedSegments, repos);
   if (!parsed) return null;
 
+  const matchedRepo = repos.find(
+    (item) =>
+      item.owner.toLowerCase() === parsed.owner.toLowerCase() &&
+      item.repo.toLowerCase() === parsed.repo.toLowerCase()
+  );
+  const token = matchedRepo?.token ?? getEnvGitHubToken();
   const slug = `${parsed.owner}/${parsed.repo}`;
 
   if (parsed.type === "tree") {
@@ -366,7 +454,6 @@ export async function resolveGitHubMediaFile(
     let sizeBytes = treeSizeCache.get(cacheKey);
 
     if (sizeBytes === undefined) {
-      // Warm cache from Git Tree API first so we get exact uncompressed blob sizes.
       try {
         await scanGitHubMediaLibrary();
         sizeBytes = treeSizeCache.get(cacheKey);
@@ -382,7 +469,6 @@ export async function resolveGitHubMediaFile(
         parsed.branch,
         parsed.relativePath
       );
-      const token = getGitHubToken();
       const headRes = await fetch(rawUrl, {
         method: "HEAD",
         headers: {
@@ -409,6 +495,7 @@ export async function resolveGitHubMediaFile(
       repo: parsed.repo,
       branch: parsed.branch,
       relativePath: parsed.relativePath,
+      token,
       filename: parsed.filename,
       mimeType: parsed.mimeType,
       kind: parsed.kind,
@@ -432,7 +519,7 @@ export async function resolveGitHubMediaFile(
   if (!cachedAsset) {
     const res = await fetch(
       `${GITHUB_API_BASE}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/assets/${parsed.assetId}`,
-      { headers: buildGitHubApiHeaders(), cache: "no-store" }
+      { headers: buildGitHubApiHeaders(token), cache: "no-store" }
     );
     if (!res.ok) return null;
 
@@ -453,6 +540,7 @@ export async function resolveGitHubMediaFile(
     owner: parsed.owner,
     repo: parsed.repo,
     assetId: parsed.assetId,
+    token,
     filename: parsed.filename,
     mimeType: parsed.mimeType,
     kind: parsed.kind,
@@ -460,18 +548,11 @@ export async function resolveGitHubMediaFile(
   };
 }
 
-export interface OpenedMediaStream {
-  stream: ReadableStream<Uint8Array>;
-  start?: number;
-  end?: number;
-  contentLength: number;
-}
-
 export async function openGitHubMediaStream(
   file: ResolvedGitHubMediaFile,
   range?: { start: number; end: number }
 ): Promise<OpenedMediaStream> {
-  const token = getGitHubToken();
+  const token = file.token ?? getEnvGitHubToken();
   const rangeHeader = range ? `bytes=${range.start}-${range.end}` : undefined;
 
   let res: Response;
@@ -502,7 +583,7 @@ export async function openGitHubMediaStream(
     const assetApiUrl = `${GITHUB_API_BASE}/repos/${encodeURIComponent(file.owner)}/${encodeURIComponent(file.repo)}/releases/assets/${file.assetId}`;
     const initialRes = await fetch(assetApiUrl, {
       headers: {
-        ...buildGitHubApiHeaders("application/octet-stream"),
+        ...buildGitHubApiHeaders(token, "application/octet-stream"),
         ...(rangeHeader ? { Range: rangeHeader } : {}),
       },
       redirect: "manual",
@@ -535,7 +616,6 @@ export async function openGitHubMediaStream(
       };
     }
 
-    // If upstream returned 206, respect its exact Content-Range bounds so Content-Length matches.
     const upstreamRange = res.headers.get("content-range");
     const match = upstreamRange
       ? /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(upstreamRange.trim())

@@ -62,3 +62,19 @@ export interface UserSettingsData {
   sidebarCollapsed: boolean;
   sidebarPosition: SidebarPosition;
 }
+
+export interface MediaSourceItem {
+  id: string;
+  owner: string;
+  repo: string;
+  slug: string;
+  repoUrl: string;
+  branch: string;
+  folderLabel: string;
+  hasToken: boolean;
+  tokenPreview: string;
+  enabled: boolean;
+  ownerEmail: string;
+  createdAt: string;
+  updatedAt: string;
+}

@@ -137,7 +137,7 @@ export async function scanMediaLibrary(): Promise<{
   photos: MediaItem[];
   mediaFolderName: string;
 }> {
-  if (isGitHubMediaConfigured()) {
+  if (await isGitHubMediaConfigured()) {
     return scanGitHubMediaLibrary();
   }
 
@@ -168,7 +168,7 @@ export async function resolveSafeMediaPath(
   }
 
   if (decodedSegments[0] === "gh") {
-    if (!isGitHubMediaConfigured()) {
+    if (!(await isGitHubMediaConfigured())) {
       return null;
     }
     return resolveGitHubMediaFile(decodedSegments);

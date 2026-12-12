@@ -47,3 +47,20 @@ model UserSettings {
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 }
+
+model MediaSource {
+  id          String   @id @default(cuid())
+  owner       String
+  repo        String
+  branch      String   @default("")
+  folderLabel String
+  token       String   @default("")
+  enabled     Boolean  @default(true)
+  ownerEmail  String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([owner, repo])
+  @@index([ownerEmail])
+  @@index([enabled])
+}

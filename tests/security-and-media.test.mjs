@@ -7,9 +7,12 @@ import {
 } from "../src/lib/whitelist.ts";
 import {
   decodeSafePathSegments,
+  formatRepoFolder,
+  normalizeGitHubToken,
   parseByteRange,
   parseGitHubMediaSegments,
   parseMediaReposConfig,
+  parseSingleGitHubRepo,
   sliceWebStream,
 } from "../src/lib/media-utils.ts";
 
@@ -150,4 +153,39 @@ test("parseByteRange and sliceWebStream produce exact byte slices", async () => 
   const sliced = sliceWebStream(source, 2, 6);
   const text = await new Response(sliced).text();
   assert.equal(text, "23456");
+});
+
+test("parseSingleGitHubRepo, formatRepoFolder, and normalizeGitHubToken work cleanly", () => {
+  assert.deepEqual(
+    parseSingleGitHubRepo("https://github.com/TalupulaYaswanth/songs-part1.git"),
+    {
+      owner: "TalupulaYaswanth",
+      repo: "songs-part1",
+      branch: undefined,
+      slug: "TalupulaYaswanth/songs-part1",
+    }
+  );
+  assert.deepEqual(
+    parseSingleGitHubRepo("TalupulaYaswanth/songs-part2", "main"),
+    {
+      owner: "TalupulaYaswanth",
+      repo: "songs-part2",
+      branch: "main",
+      slug: "TalupulaYaswanth/songs-part2",
+    }
+  );
+  assert.equal(parseSingleGitHubRepo("../evil/repo"), null);
+
+  assert.equal(formatRepoFolder("Telugu Hits", "."), "Telugu Hits");
+  assert.equal(
+    formatRepoFolder("Telugu Hits", "New folder (1.2)/images"),
+    "Telugu Hits/New folder (1.2)/images"
+  );
+  assert.equal(formatRepoFolder(undefined, "."), "Root");
+
+  assert.equal(
+    normalizeGitHubToken(' "Bearer github_pat_abc123" '),
+    "github_pat_abc123"
+  );
+  assert.equal(normalizeGitHubToken("   "), undefined);
 });

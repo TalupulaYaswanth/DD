@@ -28,6 +28,8 @@ export interface ConfiguredGitHubRepo {
   owner: string;
   repo: string;
   branch?: string;
+  folderLabel?: string;
+  token?: string;
   slug: string;
 }
 
@@ -130,6 +132,69 @@ function isSafeRepoIdentifier(value: string): boolean {
   );
 }
 
+export function normalizeGitHubToken(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  const unwrapped = raw
+    .trim()
+    .replace(/^["']+|["']+$/g, "")
+    .replace(/^(Bearer|token)\s+/i, "")
+    .trim();
+  return unwrapped || undefined;
+}
+
+export function formatRepoFolder(
+  folderLabel: string | undefined,
+  dirPosix: string
+): string {
+  const custom = folderLabel?.trim();
+  if (custom) {
+    return dirPosix === "." ? custom : `${custom}/${dirPosix}`;
+  }
+  return dirPosix === "." ? "Root" : dirPosix;
+}
+
+export function parseSingleGitHubRepo(
+  raw: string,
+  explicitBranch?: string
+): ConfiguredGitHubRepo | null {
+  let cleaned = raw.trim().replace(/^["']+|["']+$/g, "").trim();
+  if (!cleaned) return null;
+
+  let branch = explicitBranch?.trim() || undefined;
+  const atIdx = cleaned.lastIndexOf("@");
+  if (atIdx > 0) {
+    const candidateBranch = cleaned.slice(atIdx + 1).trim();
+    const prefix = cleaned.slice(0, atIdx).trim();
+    if (candidateBranch && !candidateBranch.includes("/")) {
+      if (!branch) branch = candidateBranch;
+      cleaned = prefix;
+    }
+  }
+
+  cleaned = cleaned
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/^github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+
+  // Allow full GitHub tree/repo URLs like https://github.com/owner/repo/tree/main/...
+  const parts = cleaned.split("/").filter(Boolean);
+  if (parts.length < 2) return null;
+
+  const [owner, repo] = parts;
+  if (!isSafeRepoIdentifier(owner) || !isSafeRepoIdentifier(repo)) return null;
+  if (branch && (branch.startsWith(".") || branch.includes("..") || branch.includes("\\"))) {
+    return null;
+  }
+
+  return {
+    owner,
+    repo,
+    branch,
+    slug: `${owner}/${repo}`,
+  };
+}
+
 /**
  * Parses MEDIA_REPOS entries like:
  *   "owner/repo, owner/repo2@main, https://github.com/owner/repo3.git"
@@ -147,42 +212,14 @@ export function parseMediaReposConfig(raw?: string | null): ConfiguredGitHubRepo
   const repos: ConfiguredGitHubRepo[] = [];
 
   for (const entry of entries) {
-    let cleaned = entry;
-    let branch: string | undefined;
+    const parsed = parseSingleGitHubRepo(entry);
+    if (!parsed) continue;
 
-    const atIdx = cleaned.lastIndexOf("@");
-    if (atIdx > 0) {
-      const candidateBranch = cleaned.slice(atIdx + 1).trim();
-      const prefix = cleaned.slice(0, atIdx).trim();
-      if (candidateBranch && !candidateBranch.includes("/")) {
-        branch = candidateBranch;
-        cleaned = prefix;
-      }
-    }
-
-    cleaned = cleaned
-      .replace(/^https?:\/\/github\.com\//i, "")
-      .replace(/^github\.com\//i, "")
-      .replace(/\.git$/i, "")
-      .replace(/^\/+|\/+$/g, "");
-
-    const parts = cleaned.split("/").filter(Boolean);
-    if (parts.length !== 2) continue;
-
-    const [owner, repo] = parts;
-    if (!isSafeRepoIdentifier(owner) || !isSafeRepoIdentifier(repo)) continue;
-
-    const slug = `${owner}/${repo}`;
-    const dedupeKey = `${slug.toLowerCase()}@${(branch ?? "").toLowerCase()}`;
+    const dedupeKey = `${parsed.slug.toLowerCase()}@${(parsed.branch ?? "").toLowerCase()}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
-    repos.push({
-      owner,
-      repo,
-      branch: branch || undefined,
-      slug,
-    });
+    repos.push(parsed);
   }
 
   return repos;
