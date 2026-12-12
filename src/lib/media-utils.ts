@@ -137,9 +137,10 @@ function isSafeRepoIdentifier(value: string): boolean {
 export function parseMediaReposConfig(raw?: string | null): ConfiguredGitHubRepo[] {
   if (!raw || !raw.trim()) return [];
 
-  const entries = raw
+  const unwrapped = raw.trim().replace(/^["']+|["']+$/g, "");
+  const entries = unwrapped
     .split(/[,;\n\r]+/)
-    .map((s) => s.trim())
+    .map((s) => s.trim().replace(/^["']+|["']+$/g, "").trim())
     .filter(Boolean);
 
   const seen = new Set<string>();

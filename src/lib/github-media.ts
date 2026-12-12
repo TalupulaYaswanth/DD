@@ -87,8 +87,13 @@ export function isGitHubMediaConfigured(): boolean {
 }
 
 function getGitHubToken(): string | undefined {
-  const token = process.env.GITHUB_TOKEN?.trim();
-  return token || undefined;
+  const raw = process.env.GITHUB_TOKEN?.trim();
+  if (!raw) return undefined;
+  const unwrapped = raw
+    .replace(/^["']+|["']+$/g, "")
+    .replace(/^(Bearer|token)\s+/i, "")
+    .trim();
+  return unwrapped || undefined;
 }
 
 function buildGitHubApiHeaders(accept = "application/vnd.github+json"): HeadersInit {

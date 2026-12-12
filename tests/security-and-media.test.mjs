@@ -41,9 +41,9 @@ test("normalizeEmail trims and lowercases safely", () => {
   assert.equal(normalizeEmail(null), "");
 });
 
-test("parseMediaReposConfig parses slugs, branches, URLs, and deduplicates", () => {
+test("parseMediaReposConfig parses slugs, branches, URLs, quotes, and deduplicates", () => {
   const parsed = parseMediaReposConfig(
-    "TalupulaYaswanth/songs-1, TalupulaYaswanth/songs-2@main, https://github.com/TalupulaYaswanth/songs-3.git, TalupulaYaswanth/songs-1, ../bad/repo"
+    '"TalupulaYaswanth/songs-1, \'TalupulaYaswanth/songs-2@main\', https://github.com/TalupulaYaswanth/songs-3.git, TalupulaYaswanth/songs-1, ../bad/repo"'
   );
 
   assert.deepEqual(parsed, [

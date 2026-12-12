@@ -41,8 +41,13 @@ export function PhotosView() {
     let active = true;
     fetch("/api/media/list")
       .then(async (res) => {
-        if (!res.ok) throw new Error("Failed to load photo gallery.");
-        return (await res.json()) as MediaListResponse;
+        const data = (await res.json().catch(() => null)) as
+          | (MediaListResponse & { error?: string })
+          | null;
+        if (!res.ok) {
+          throw new Error(data?.error || "Failed to load photo gallery.");
+        }
+        return data as MediaListResponse;
       })
       .then((data) => {
         if (active) setPhotos(data.photos ?? []);
