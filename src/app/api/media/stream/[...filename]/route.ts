@@ -59,48 +59,45 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
   if (parsedRange) {
     const { start, end } = parsedRange;
-    const chunkSize = end - start + 1;
-    let stream: ReadableStream<Uint8Array>;
     try {
-      stream = await openMediaStream(file, { start, end });
+      const opened = await openMediaStream(file, { start, end });
+      const resStart = opened.start ?? start;
+      const resEnd = opened.end ?? end;
+      return new NextResponse(opened.stream, {
+        status: 206,
+        headers: {
+          "Content-Type": file.mimeType,
+          "Content-Range": `bytes ${resStart}-${resEnd}/${file.sizeBytes}`,
+          "Content-Length": String(opened.contentLength),
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
     } catch {
       return NextResponse.json(
         { error: "Unable to stream media file." },
         { status: 502 }
       );
     }
+  }
 
-    return new NextResponse(stream, {
-      status: 206,
+  try {
+    const opened = await openMediaStream(file);
+    return new NextResponse(opened.stream, {
+      status: 200,
       headers: {
         "Content-Type": file.mimeType,
-        "Content-Range": `bytes ${start}-${end}/${file.sizeBytes}`,
-        "Content-Length": String(chunkSize),
+        "Content-Length": String(opened.contentLength),
         "Accept-Ranges": "bytes",
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
       },
     });
-  }
-
-  let stream: ReadableStream<Uint8Array>;
-  try {
-    stream = await openMediaStream(file);
   } catch {
     return NextResponse.json(
       { error: "Unable to stream media file." },
       { status: 502 }
     );
   }
-
-  return new NextResponse(stream, {
-    status: 200,
-    headers: {
-      "Content-Type": file.mimeType,
-      "Content-Length": String(file.sizeBytes),
-      "Accept-Ranges": "bytes",
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
 }

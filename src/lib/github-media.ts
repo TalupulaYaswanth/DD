@@ -122,8 +122,12 @@ async function resolveDefaultBranch(repoCfg: ConfiguredGitHubRepo): Promise<stri
   );
 
   if (!res.ok) {
+    const tokenHint =
+      res.status === 404 && !getGitHubToken()
+        ? " (private repos require GITHUB_TOKEN)"
+        : "";
     throw new Error(
-      `GitHub repo lookup failed for ${repoCfg.slug} (${res.status}).`
+      `GitHub repo lookup failed for ${repoCfg.slug} (${res.status})${tokenHint}.`
     );
   }
 
@@ -357,6 +361,16 @@ export async function resolveGitHubMediaFile(
     let sizeBytes = treeSizeCache.get(cacheKey);
 
     if (sizeBytes === undefined) {
+      // Warm cache from Git Tree API first so we get exact uncompressed blob sizes.
+      try {
+        await scanGitHubMediaLibrary();
+        sizeBytes = treeSizeCache.get(cacheKey);
+      } catch {
+        // Fall through to direct HEAD probe.
+      }
+    }
+
+    if (sizeBytes === undefined) {
       const rawUrl = buildRawUrl(
         parsed.owner,
         parsed.repo,
@@ -368,6 +382,7 @@ export async function resolveGitHubMediaFile(
         method: "HEAD",
         headers: {
           "User-Agent": "song-lp-dashboard",
+          "Accept-Encoding": "identity",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         cache: "no-store",
@@ -401,6 +416,15 @@ export async function resolveGitHubMediaFile(
   let cachedAsset = releaseAssetCache.get(assetKey);
 
   if (!cachedAsset) {
+    try {
+      await scanGitHubMediaLibrary();
+      cachedAsset = releaseAssetCache.get(assetKey);
+    } catch {
+      // Fall through to direct asset metadata lookup.
+    }
+  }
+
+  if (!cachedAsset) {
     const res = await fetch(
       `${GITHUB_API_BASE}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/assets/${parsed.assetId}`,
       { headers: buildGitHubApiHeaders(), cache: "no-store" }
@@ -431,10 +455,17 @@ export async function resolveGitHubMediaFile(
   };
 }
 
+export interface OpenedMediaStream {
+  stream: ReadableStream<Uint8Array>;
+  start?: number;
+  end?: number;
+  contentLength: number;
+}
+
 export async function openGitHubMediaStream(
   file: ResolvedGitHubMediaFile,
   range?: { start: number; end: number }
-): Promise<ReadableStream<Uint8Array>> {
+): Promise<OpenedMediaStream> {
   const token = getGitHubToken();
   const rangeHeader = range ? `bytes=${range.start}-${range.end}` : undefined;
 
@@ -453,6 +484,7 @@ export async function openGitHubMediaStream(
     res = await fetch(rawUrl, {
       headers: {
         "User-Agent": "song-lp-dashboard",
+        "Accept-Encoding": "identity",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(rangeHeader ? { Range: rangeHeader } : {}),
       },
@@ -488,9 +520,48 @@ export async function openGitHubMediaStream(
     throw new Error(`Upstream GitHub media fetch failed (${res.status}).`);
   }
 
-  if (range && res.status === 200) {
-    return sliceWebStream(res.body, range.start, range.end);
+  if (range) {
+    if (res.status === 200) {
+      return {
+        stream: sliceWebStream(res.body, range.start, range.end),
+        start: range.start,
+        end: range.end,
+        contentLength: range.end - range.start + 1,
+      };
+    }
+
+    // If upstream returned 206, respect its exact Content-Range bounds so Content-Length matches.
+    const upstreamRange = res.headers.get("content-range");
+    const match = upstreamRange
+      ? /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(upstreamRange.trim())
+      : null;
+    if (match) {
+      const uStart = Number(match[1]);
+      const uEnd = Number(match[2]);
+      if (Number.isFinite(uStart) && Number.isFinite(uEnd) && uEnd >= uStart) {
+        return {
+          stream: res.body,
+          start: uStart,
+          end: uEnd,
+          contentLength: uEnd - uStart + 1,
+        };
+      }
+    }
+
+    return {
+      stream: res.body,
+      start: range.start,
+      end: range.end,
+      contentLength: range.end - range.start + 1,
+    };
   }
 
-  return res.body;
+  const upstreamLength = Number(res.headers.get("content-length") ?? "0");
+  return {
+    stream: res.body,
+    contentLength:
+      Number.isFinite(upstreamLength) && upstreamLength > 0
+        ? upstreamLength
+        : file.sizeBytes,
+  };
 }

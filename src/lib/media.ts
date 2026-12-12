@@ -11,6 +11,7 @@ import {
 } from "./media-utils";
 import {
   isGitHubMediaConfigured,
+  type OpenedMediaStream,
   openGitHubMediaStream,
   type ResolvedGitHubMediaFile,
   resolveGitHubMediaFile,
@@ -260,10 +261,15 @@ export function createWebFileStream(
 export async function openMediaStream(
   file: ResolvedMediaFile,
   range?: { start: number; end: number }
-): Promise<ReadableStream<Uint8Array>> {
+): Promise<OpenedMediaStream> {
   if (file.source === "github") {
     return openGitHubMediaStream(file, range);
   }
 
-  return createWebFileStream(file.absolutePath, range?.start, range?.end);
+  return {
+    stream: createWebFileStream(file.absolutePath, range?.start, range?.end),
+    start: range?.start,
+    end: range?.end,
+    contentLength: range ? range.end - range.start + 1 : file.sizeBytes,
+  };
 }

@@ -28,24 +28,22 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: "Media file not found." }, { status: 404 });
   }
 
-  let stream: ReadableStream<Uint8Array>;
   try {
-    stream = await openMediaStream(file);
+    const opened = await openMediaStream(file);
+    return new NextResponse(opened.stream, {
+      status: 200,
+      headers: {
+        "Content-Type": file.mimeType,
+        "Content-Length": String(opened.contentLength),
+        "Content-Disposition": buildContentDisposition(file.filename),
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   } catch {
     return NextResponse.json(
       { error: "Unable to download media file." },
       { status: 502 }
     );
   }
-
-  return new NextResponse(stream, {
-    status: 200,
-    headers: {
-      "Content-Type": file.mimeType,
-      "Content-Length": String(file.sizeBytes),
-      "Content-Disposition": buildContentDisposition(file.filename),
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
 }
