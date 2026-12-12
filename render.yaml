@@ -21,6 +21,10 @@ services:
         sync: false
       - key: GOOGLE_CLIENT_SECRET
         sync: false
+      - key: MEDIA_REPOS
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
     # To persist SQLite data & uploaded media across deploys/restarts on Render,
     # upgrade plan to "starter", set DATABASE_URL="file:/var/data/dev.db",
     # MEDIA_ROOT="/var/data/songs_lp", and uncomment the disk block below:

@@ -2,29 +2,35 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { MediaItem, MediaKind } from "./types";
+import {
+  decodeSafePathSegments,
+  encodePathSegments,
+  formatDisplayTitle,
+  getMediaClassification,
+  parseByteRange,
+} from "./media-utils";
+import {
+  isGitHubMediaConfigured,
+  openGitHubMediaStream,
+  type ResolvedGitHubMediaFile,
+  resolveGitHubMediaFile,
+  scanGitHubMediaLibrary,
+} from "./github-media";
 
-const AUDIO_MIME_MAP: Record<string, string> = {
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".flac": "audio/flac",
-  ".aac": "audio/aac",
-  ".ogg": "audio/ogg",
-  ".m4a": "audio/mp4",
-  ".opus": "audio/opus",
-  ".wma": "audio/x-ms-wma",
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-};
+export { encodePathSegments, getMediaClassification, parseByteRange };
 
-const IMAGE_MIME_MAP: Record<string, string> = {
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".png": "image/png",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".avif": "image/avif",
-  ".bmp": "image/bmp",
-};
+export interface ResolvedLocalMediaFile {
+  source: "local";
+  absolutePath: string;
+  filename: string;
+  mimeType: string;
+  kind: MediaKind;
+  sizeBytes: number;
+}
+
+export type ResolvedMediaFile =
+  | ResolvedLocalMediaFile
+  | ResolvedGitHubMediaFile;
 
 export function getMediaRoot(): string {
   const cwd = process.cwd();
@@ -59,36 +65,6 @@ export function getMediaRoot(): string {
   }
 
   return candidate;
-}
-
-export function getMediaClassification(
-  ext: string
-): { kind: MediaKind; mimeType: string } | null {
-  const lower = ext.toLowerCase();
-  if (AUDIO_MIME_MAP[lower]) {
-    return { kind: "audio", mimeType: AUDIO_MIME_MAP[lower] };
-  }
-  if (IMAGE_MIME_MAP[lower]) {
-    return { kind: "image", mimeType: IMAGE_MIME_MAP[lower] };
-  }
-  return null;
-}
-
-export function encodePathSegments(relativePosixPath: string): string {
-  return relativePosixPath
-    .split("/")
-    .filter(Boolean)
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
-}
-
-function formatDisplayTitle(filename: string, kind: MediaKind): string {
-  const ext = path.extname(filename);
-  let base = filename.slice(0, filename.length - ext.length);
-  if (kind === "audio") {
-    base = base.replace(/^\[iSongs\.info\]\s*/i, "").trim();
-  }
-  return base || filename;
 }
 
 async function walkMediaDirectory(
@@ -160,6 +136,10 @@ export async function scanMediaLibrary(): Promise<{
   photos: MediaItem[];
   mediaFolderName: string;
 }> {
+  if (isGitHubMediaConfigured()) {
+    return scanGitHubMediaLibrary();
+  }
+
   const rootDir = getMediaRoot();
   const songs: MediaItem[] = [];
   const photos: MediaItem[] = [];
@@ -178,42 +158,19 @@ export async function scanMediaLibrary(): Promise<{
   };
 }
 
-export interface ResolvedMediaFile {
-  absolutePath: string;
-  filename: string;
-  mimeType: string;
-  kind: MediaKind;
-  sizeBytes: number;
-}
-
 export async function resolveSafeMediaPath(
   rawSegments: string[]
 ): Promise<ResolvedMediaFile | null> {
-  if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
+  const decodedSegments = decodeSafePathSegments(rawSegments);
+  if (!decodedSegments) {
     return null;
   }
 
-  const decodedSegments: string[] = [];
-  for (const segment of rawSegments) {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(segment);
-    } catch {
-      decoded = segment;
-    }
-
-    if (
-      !decoded ||
-      decoded === "." ||
-      decoded === ".." ||
-      decoded.includes("\0") ||
-      decoded.includes("/") ||
-      decoded.includes("\\")
-    ) {
+  if (decodedSegments[0] === "gh") {
+    if (!isGitHubMediaConfigured()) {
       return null;
     }
-
-    decodedSegments.push(decoded);
+    return resolveGitHubMediaFile(decodedSegments);
   }
 
   const rootDir = getMediaRoot();
@@ -254,6 +211,7 @@ export async function resolveSafeMediaPath(
   }
 
   return {
+    source: "local",
     absolutePath: realTarget,
     filename: path.basename(realTarget),
     mimeType: classified.mimeType,
@@ -299,39 +257,13 @@ export function createWebFileStream(
   });
 }
 
-export function parseByteRange(
-  rangeHeader: string | null,
-  fileSize: number
-): { start: number; end: number } | "invalid" | null {
-  if (!rangeHeader) return null;
-  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
-  if (!match) return "invalid";
-
-  const [, rawStart, rawEnd] = match;
-  if (rawStart === "" && rawEnd === "") return "invalid";
-
-  let start: number;
-  let end: number;
-
-  if (rawStart === "") {
-    const suffixLength = Number(rawEnd);
-    if (!Number.isFinite(suffixLength) || suffixLength <= 0) return "invalid";
-    start = Math.max(0, fileSize - suffixLength);
-    end = fileSize - 1;
-  } else {
-    start = Number(rawStart);
-    end = rawEnd === "" ? fileSize - 1 : Number(rawEnd);
-    if (
-      !Number.isFinite(start) ||
-      !Number.isFinite(end) ||
-      start < 0 ||
-      end < start ||
-      start >= fileSize
-    ) {
-      return "invalid";
-    }
-    end = Math.min(end, fileSize - 1);
+export async function openMediaStream(
+  file: ResolvedMediaFile,
+  range?: { start: number; end: number }
+): Promise<ReadableStream<Uint8Array>> {
+  if (file.source === "github") {
+    return openGitHubMediaStream(file, range);
   }
 
-  return { start, end };
+  return createWebFileStream(file.absolutePath, range?.start, range?.end);
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireWhitelistedSession } from "@/lib/auth";
-import { createWebFileStream, resolveSafeMediaPath } from "@/lib/media";
+import { openMediaStream, resolveSafeMediaPath } from "@/lib/media";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,7 +28,16 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: "Media file not found." }, { status: 404 });
   }
 
-  const stream = createWebFileStream(file.absolutePath);
+  let stream: ReadableStream<Uint8Array>;
+  try {
+    stream = await openMediaStream(file);
+  } catch {
+    return NextResponse.json(
+      { error: "Unable to download media file." },
+      { status: 502 }
+    );
+  }
+
   return new NextResponse(stream, {
     status: 200,
     headers: {

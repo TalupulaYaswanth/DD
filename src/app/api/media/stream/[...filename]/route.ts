@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireWhitelistedSession } from "@/lib/auth";
 import {
-  createWebFileStream,
+  openMediaStream,
   parseByteRange,
   resolveSafeMediaPath,
 } from "@/lib/media";
@@ -60,7 +60,15 @@ export async function GET(req: NextRequest, context: RouteContext) {
   if (parsedRange) {
     const { start, end } = parsedRange;
     const chunkSize = end - start + 1;
-    const stream = createWebFileStream(file.absolutePath, start, end);
+    let stream: ReadableStream<Uint8Array>;
+    try {
+      stream = await openMediaStream(file, { start, end });
+    } catch {
+      return NextResponse.json(
+        { error: "Unable to stream media file." },
+        { status: 502 }
+      );
+    }
 
     return new NextResponse(stream, {
       status: 206,
@@ -75,7 +83,16 @@ export async function GET(req: NextRequest, context: RouteContext) {
     });
   }
 
-  const stream = createWebFileStream(file.absolutePath);
+  let stream: ReadableStream<Uint8Array>;
+  try {
+    stream = await openMediaStream(file);
+  } catch {
+    return NextResponse.json(
+      { error: "Unable to stream media file." },
+      { status: 502 }
+    );
+  }
+
   return new NextResponse(stream, {
     status: 200,
     headers: {
