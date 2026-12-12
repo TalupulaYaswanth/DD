@@ -1,0 +1,49 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model VaultLink {
+  id          String   @id @default(cuid())
+  name        String
+  url         String
+  category    String   @default("General")
+  description String   @default("")
+  ownerEmail  String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([ownerEmail])
+  @@index([category])
+}
+
+model Note {
+  id         String   @id @default(cuid())
+  title      String
+  content    String   @default("")
+  tags       String   @default("")
+  isPinned   Boolean  @default(false)
+  ownerEmail String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([ownerEmail])
+  @@index([isPinned])
+}
+
+model UserSettings {
+  id               String   @id @default(cuid())
+  userEmail        String   @unique
+  themeMode        String   @default("dark")
+  accentColor      String   @default("emerald")
+  viewDensity      String   @default("grid")
+  dashboardTitle   String   @default("song_lp Vault")
+  sidebarCollapsed Boolean  @default(false)
+  sidebarPosition  String   @default("left")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}

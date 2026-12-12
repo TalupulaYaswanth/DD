@@ -1,0 +1,27 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# next.js
+/.next/
+/out/
+/build
+
+# database
+/prisma/*.db
+/prisma/*.db-journal
+
+# env files
+.env
+.env*.local
+
+# private local media folder (never commit personal media)
+/songs_lp
+/song_lp
+
+# debug
+npm-debug.log*
+.DS_Store
+*.tsbuildinfo
+next-env.d.ts

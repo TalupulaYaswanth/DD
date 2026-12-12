@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: song-lp-dashboard
+    runtime: node
+    plan: free
+    healthCheckPath: /api/health
+    buildCommand: npm install && npx prisma generate && npm run build
+    startCommand: npx prisma db push && npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        value: file:./dev.db
+      - key: MEDIA_ROOT
+        value: ./songs_lp
+      - key: NEXTAUTH_SECRET
+        generateValue: true
+      - key: NEXTAUTH_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+    # To persist SQLite data & uploaded media across deploys/restarts on Render,
+    # upgrade plan to "starter", set DATABASE_URL="file:/var/data/dev.db",
+    # MEDIA_ROOT="/var/data/songs_lp", and uncomment the disk block below:
+    # disk:
+    #   name: song-lp-data
+    #   mountPath: /var/data
+    #   sizeGB: 5

@@ -1,0 +1,35 @@
+import { NextResponse } from "next/server";
+import { requireWhitelistedSession } from "@/lib/auth";
+import { scanMediaLibrary } from "@/lib/media";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function GET() {
+  const auth = await requireWhitelistedSession();
+  if (!auth.ok) return auth.response;
+
+  const { songs, photos, mediaFolderName } = await scanMediaLibrary();
+
+  const totalAudioBytes = songs.reduce((acc, s) => acc + s.sizeBytes, 0);
+  const totalPhotoBytes = photos.reduce((acc, p) => acc + p.sizeBytes, 0);
+
+  return NextResponse.json(
+    {
+      songs,
+      photos,
+      stats: {
+        totalSongs: songs.length,
+        totalPhotos: photos.length,
+        totalAudioBytes,
+        totalPhotoBytes,
+        mediaFolderName,
+      },
+    },
+    {
+      headers: {
+        "Cache-Control": "private, no-store",
+      },
+    }
+  );
+}
