@@ -293,6 +293,67 @@ export function AudioPlayerProvider({
     setCurrentTime(seconds);
   }, []);
 
+  // Sync lock-screen / notification media controls on mobile & desktop PWAs
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) {
+      return;
+    }
+
+    const mediaSession = navigator.mediaSession;
+    if (!currentTrack) {
+      mediaSession.metadata = null;
+      mediaSession.playbackState = "none";
+      return;
+    }
+
+    if (typeof MediaMetadata !== "undefined") {
+      mediaSession.metadata = new MediaMetadata({
+        title: currentTrack.displayName,
+        artist: currentTrack.folder || "song_lp Vault",
+        album: "song_lp Vault",
+        artwork: [
+          { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+          { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+        ],
+      });
+    }
+
+    mediaSession.playbackState = isPlaying ? "playing" : "paused";
+
+    const safeSetHandler = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null
+    ) => {
+      try {
+        mediaSession.setActionHandler(action, handler);
+      } catch {
+        // Ignore unsupported actions
+      }
+    };
+
+    safeSetHandler("play", () => {
+      audioRef.current?.play().catch(() => {});
+    });
+    safeSetHandler("pause", () => {
+      audioRef.current?.pause();
+    });
+    safeSetHandler("previoustrack", () => prevTrack());
+    safeSetHandler("nexttrack", () => nextTrack());
+    safeSetHandler("seekto", (details) => {
+      if (typeof details.seekTime === "number") {
+        seekTo(details.seekTime);
+      }
+    });
+
+    return () => {
+      safeSetHandler("play", null);
+      safeSetHandler("pause", null);
+      safeSetHandler("previoustrack", null);
+      safeSetHandler("nexttrack", null);
+      safeSetHandler("seekto", null);
+    };
+  }, [currentTrack, isPlaying, nextTrack, prevTrack, seekTo]);
+
   const setVolume = useCallback((vol: number) => {
     const clamped = Math.max(0, Math.min(1, vol));
     setVolumeState(clamped);

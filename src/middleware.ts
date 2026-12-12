@@ -8,10 +8,13 @@ const PUBLIC_PATHS = ["/login"];
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  // Allow NextAuth endpoints, health check, and static framework internals
+  // Allow NextAuth endpoints, health check, PWA static assets, and framework internals
   if (
     pathname.startsWith("/api/auth") ||
     pathname === "/api/health" ||
+    pathname === "/manifest.webmanifest" ||
+    pathname === "/sw.js" ||
+    pathname.startsWith("/icons/") ||
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico"
   ) {

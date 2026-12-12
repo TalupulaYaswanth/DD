@@ -24,6 +24,7 @@ import { useThemeSettings } from "./ThemeSettingsContext";
 import { useAudioPlayer } from "./AudioPlayerContext";
 import { AudioPlayerBar } from "./AudioPlayerBar";
 import { CustomizerDrawer } from "./CustomizerDrawer";
+import { InstallAppButton } from "./InstallAppButton";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview", icon: Home },
@@ -229,6 +230,7 @@ export function DashboardShell({
             </div>
 
             <div className="flex items-center gap-2.5">
+              <InstallAppButton />
               <span
                 className="hidden items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium sm:inline-flex"
                 style={{
